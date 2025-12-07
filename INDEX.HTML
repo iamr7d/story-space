@@ -1,0 +1,634 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SIGGRAPH: Narrative Topology Visualizer</title>
+    <style>
+        :root {
+            --bg-color: #020408;
+            --panel-bg: rgba(10, 15, 20, 0.75);
+            --accent-primary: #00f0ff; /* Cyberpunk Cyan */
+            --accent-secondary: #ff0055; /* Radical Red */
+            --text-main: #e0e6ed;
+            --text-muted: #94a3b8;
+            --font-display: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            --font-mono: 'Courier New', monospace;
+        }
+
+        body { 
+            margin: 0; 
+            overflow: hidden; 
+            background-color: var(--bg-color); 
+            font-family: var(--font-display); 
+            color: var(--text-main);
+        }
+        
+        /* Glassmorphism UI Panel */
+        #ui-layer {
+            position: absolute;
+            top: 30px;
+            left: 30px;
+            background: var(--panel-bg);
+            padding: 24px;
+            border-left: 2px solid var(--accent-primary);
+            border-top: 1px solid rgba(255, 255, 255, 0.1);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border-radius: 0 12px 12px 0;
+            width: 380px;
+            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
+            pointer-events: none; /* Let clicks pass through to canvas */
+            transition: transform 0.4s cubic-bezier(0.2, 0.8, 0.2, 1);
+        }
+
+        h1 { 
+            margin: 0 0 16px 0; 
+            font-size: 1.4rem; 
+            font-weight: 300;
+            text-transform: uppercase; 
+            letter-spacing: 4px; 
+            color: white; 
+            text-shadow: 0 0 20px rgba(0, 240, 255, 0.5);
+            border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+            padding-bottom: 12px;
+        }
+        
+        .stat-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 12px;
+            margin-bottom: 20px;
+            font-family: var(--font-mono);
+            font-size: 0.85rem;
+        }
+
+        .stat-item { display: flex; flex-direction: column; }
+        .stat-label { color: var(--accent-primary); font-size: 0.7rem; text-transform: uppercase; opacity: 0.8; margin-bottom: 4px; }
+        .stat-value { color: white; font-weight: bold; font-size: 1.1rem; }
+
+        .mode-indicator { 
+            font-size: 0.8rem; 
+            color: var(--accent-secondary); 
+            text-transform: uppercase; 
+            letter-spacing: 2px;
+            font-weight: 600; 
+            text-align: right; 
+            margin-top: 20px;
+            display: flex;
+            align-items: center;
+            justify-content: flex-end;
+            gap: 8px;
+        }
+        
+        .mode-dot { width: 8px; height: 8px; background: var(--accent-secondary); border-radius: 50%; box-shadow: 0 0 10px var(--accent-secondary); }
+
+        /* Dynamic Tooltip */
+        #tooltip {
+            position: absolute;
+            background: rgba(0, 0, 0, 0.85);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            color: white;
+            padding: 16px;
+            border-radius: 8px;
+            pointer-events: none;
+            display: none;
+            z-index: 100;
+            backdrop-filter: blur(8px);
+            box-shadow: 0 10px 40px rgba(0,0,0,0.8);
+            min-width: 260px;
+            transform: translate(20px, 20px);
+            transition: opacity 0.2s;
+        }
+
+        .loading-overlay {
+            position: fixed;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: var(--bg-color);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            flex-direction: column;
+            color: var(--accent-primary);
+            font-family: var(--font-mono);
+            z-index: 999;
+            transition: opacity 1.2s cubic-bezier(0.6, 0.05, 0.2, 0.99); /* Cinematic fade */
+        }
+        
+        .loading-bar { width: 200px; height: 2px; background: rgba(255, 255, 255, 0.1); margin-top: 20px; position: relative; overflow: hidden; }
+        .loading-bar::after { content: ''; position: absolute; top:0; left:0; height: 100%; width: 50%; background: var(--accent-primary); animation: loadScan 2s infinite ease-in-out; }
+        
+        @keyframes loadScan { 0% { left: -50%; } 100% { left: 100%; } }
+
+        .controls-hint {
+            font-size: 0.75rem; color: var(--text-muted); line-height: 1.6; margin-top: 15px; border-top: 1px solid rgba(255, 255, 255, 0.1); padding-top: 12px;
+        }
+    </style>
+    <!-- Import Map -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+<body>
+
+    <div id="loading" class="loading-overlay">
+        <div style="letter-spacing: 6px; font-size: 1.2rem;">CALCULATING TOPOLOGY</div>
+        <div class="loading-bar"></div>
+        <div style="margin-top: 12px; font-size: 0.8rem; opacity: 0.6;" id="loading-text">Ingesting Narrative Vectors...</div>
+    </div>
+
+    <div id="ui-layer">
+        <h1>Narrative Galaxy</h1>
+        
+        <div class="stat-grid">
+            <div class="stat-item">
+                <span class="stat-label">Dataset</span>
+                <span class="stat-value">CMU Corpus</span>
+            </div>
+            <div class="stat-item">
+                <span class="stat-label">Nodes</span>
+                <span class="stat-value" id="film-count">0</span>
+            </div>
+            <div class="stat-item">
+                <span class="stat-label">Model</span>
+                <span class="stat-value">Ollama 3B</span>
+            </div>
+            <div class="stat-item">
+                <span class="stat-label">Dimension</span>
+                <span class="stat-value">Structure</span>
+            </div>
+        </div>
+        
+        <div class="mode-indicator" id="view-mode">
+            MACRO VIEW <div class="mode-dot"></div>
+        </div>
+        
+        <div class="controls-hint">
+            <strong>INTERACTION MODEL</strong><br>
+            <span style="color:white">• Click Node</span> &mdash; Cinematic Fly-in & Unfurl Data<br>
+            <span style="color:white">• Right Click</span> &mdash; Reset to Galactic View<br>
+            <span style="color:white">• Drag/Scroll</span> &mdash; Orbital Navigation
+        </div>
+    </div>
+
+    <div id="tooltip"></div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+        import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+        import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+        import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+        import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+        
+        import { MOVIE_DATA } from './galaxy_data.js';
+
+        // --- CONFIG ---
+        const CONFIG = {
+            GALAXY_RADIUS: 300,
+            BACKGROUND_STARS: 40000,
+            CAMERA_FOV: 60,
+            BLOOM_STRENGTH: 1.8,  // Higher for "dreamy" look
+            BLOOM_RADIUS: 0.6,
+            BLOOM_THRESHOLD: 0.1,
+            TRANSITION_SPEED: 0.04 // Camera Lerp Factor
+        };
+
+        // --- GLOBAL STATE ---
+        const state = {
+            isFocused: false,
+            targetCameraPos: new THREE.Vector3(0, 200, 500),
+            targetLookAt: new THREE.Vector3(0, 0, 0),
+            hoveredIndex: null,
+            time: 0
+        };
+
+        const filmCount = MOVIE_DATA.length;
+        document.getElementById('film-count').innerText = filmCount.toLocaleString();
+
+        // --- DATA BINDING ---
+        const GENRE_COLORS = {
+            'sci-fi': new THREE.Color(0x00f0ff), // Cyan
+            'romance': new THREE.Color(0xff0055), // Red/Pink
+            'drama': new THREE.Color(0xffaa00),   // Gold
+            'indie': new THREE.Color(0x55ff00),   // Lime
+            'horror': new THREE.Color(0xaa00ff),  // Purple
+            'thriller': new THREE.Color(0xff0000), // Pure Red
+            'comedy': new THREE.Color(0xffff00),  // Yellow
+            'animation': new THREE.Color(0xff00ff), // Magenta
+            'doco': new THREE.Color(0x0055ff),    // Blue
+            'action': new THREE.Color(0x00ff00),  // Green
+            'other': new THREE.Color(0xffffff)
+        };
+
+        // Generate Arrays
+        const TOTAL_PARTICLES = filmCount + CONFIG.BACKGROUND_STARS;
+        const positions = new Float32Array(TOTAL_PARTICLES * 3);
+        const colors = new Float32Array(TOTAL_PARTICLES * 3);
+        const sizes = new Float32Array(TOTAL_PARTICLES);
+        const metaLookup = {};
+
+        // 1. Process Real Data
+        const SCALE_FACTOR = 6.0;
+        MOVIE_DATA.forEach((film, i) => {
+            const i3 = i * 3;
+            // Pos
+            positions[i3] = film.x * SCALE_FACTOR;
+            positions[i3+1] = film.y * SCALE_FACTOR;
+            positions[i3+2] = film.z * SCALE_FACTOR;
+
+            // Genre & Color
+            let g = (film.genre || "other").toLowerCase();
+            // Simplified mapping for broader categories if needed, but dict above is good
+            const c = GENRE_COLORS[g] || GENRE_COLORS['other'];
+            colors[i3] = c.r; 
+            colors[i3+1] = c.g; 
+            colors[i3+2] = c.b;
+
+            // Size (Logarithmic from source) -> Visual Scale
+            sizes[i] = (film.size || 1.0) * 4.0; 
+
+            metaLookup[i] = film;
+        });
+
+        // 2. Process Dust
+        for(let i=filmCount; i<TOTAL_PARTICLES; i++) {
+            const i3 = i * 3;
+            // Spiral distribution
+            const r = Math.random() * CONFIG.GALAXY_RADIUS * 1.5;
+            const theta = Math.random() * Math.PI * 2;
+            const spiralOffset = r * 0.5; // Twist
+            
+            positions[i3] = Math.cos(theta + spiralOffset) * r;
+            positions[i3+1] = (Math.random() - 0.5) * (r * 0.25); // Flat disc
+            positions[i3+2] = Math.sin(theta + spiralOffset) * r;
+
+            // Dim colors
+            const lum = 0.1 + Math.random() * 0.2;
+            colors[i3] = lum;
+            colors[i3+1] = lum;
+            colors[i3+2] = lum + 0.05; // Cool tint
+
+            sizes[i] = Math.random() * 1.2;
+        }
+
+
+        // --- THREE JS INIT ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x020408);
+        scene.fog = new THREE.FogExp2(0x020408, 0.0012);
+
+        const camera = new THREE.PerspectiveCamera(CONFIG.CAMERA_FOV, window.innerWidth/window.innerHeight, 0.1, 5000);
+        camera.position.copy(state.targetCameraPos);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance" });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+        document.body.appendChild(renderer.domElement);
+
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.05;
+        controls.enablePan = false;
+        controls.maxDistance = 1500;
+        
+        // --- SHADERS & MATERIALS ---
+
+        // 1. Galaxy Shader (Procedural, Soft Glow)
+        const galaxyMaterial = new THREE.ShaderMaterial({
+            uniforms: {
+                uTime: { value: 0 },
+                uPixelRatio: { value: renderer.getPixelRatio() },
+                uGlobalAlpha: { value: 1.0 }
+            },
+            vertexShader: `
+                attribute float size;
+                varying vec3 vColor;
+                uniform float uPixelRatio;
+                void main() {
+                    vColor = color;
+                    vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+                    gl_PointSize = size * uPixelRatio * (400.0 / -mvPosition.z);
+                    gl_Position = projectionMatrix * mvPosition;
+                }
+            `,
+            fragmentShader: `
+                varying vec3 vColor;
+                uniform float uGlobalAlpha;
+                void main() {
+                    // Distance from center of point (0.5, 0.5)
+                    vec2 coord = gl_PointCoord - vec2(0.5);
+                    float dist = length(coord);
+                    
+                    // Soft circular glow
+                    float strength = 0.05 / (dist + 0.05) - 0.05;
+                    strength = max(0.0, strength);
+                    
+                    if (strength < 0.01) discard;
+
+                    gl_FragColor = vec4(vColor, strength * uGlobalAlpha);
+                }
+            `,
+            transparent: true,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending
+        });
+
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+        geometry.setAttribute('size', new THREE.BufferAttribute(sizes, 1));
+        
+        const galaxyPoints = new THREE.Points(geometry, galaxyMaterial);
+        scene.add(galaxyPoints);
+
+
+        // 2. Ribbon Shader (Flowing Energy)
+        const ribbonMaterial = new THREE.ShaderMaterial({
+            uniforms: {
+                uTime: { value: 0 },
+                uOpacity: { value: 0.0 }
+            },
+            vertexShader: `
+                varying vec2 vUv;
+                varying vec3 vColor;
+                attribute vec3 color; // Vertex color from geometry
+                
+                void main() {
+                    vUv = uv;
+                    vColor = color; 
+                    vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+                    gl_Position = projectionMatrix * mvPosition;
+                }
+            `,
+            fragmentShader: `
+                varying vec2 vUv;
+                varying vec3 vColor;
+                uniform float uTime;
+                uniform float uOpacity;
+
+                void main() {
+                    // Flow effect along the U coordinate (length)
+                    float flow = sin(vUv.x * 20.0 - uTime * 4.0) * 0.5 + 0.5;
+                    
+                    // Rim light / Edges
+                    float edge = 1.0 - abs(vUv.y - 0.5) * 2.0;
+                    edge = pow(edge, 3.0); // Sharpen center
+
+                    float alpha = edge * (0.3 + 0.7 * flow) * uOpacity;
+                    
+                    // Boost brightness
+                    gl_FragColor = vec4(vColor * 1.5, alpha);
+                }
+            `,
+            transparent: true,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending,
+            side: THREE.DoubleSide
+        });
+
+        let currentRibbon = null;
+
+
+        // --- UTILS: Ribbon Generation ---
+        function createRibbon(meta) {
+            if (currentRibbon) {
+                scene.remove(currentRibbon);
+                currentRibbon.geometry.dispose();
+                currentRibbon = null;
+            }
+
+            const valSeries = (meta.valence && meta.valence.length) ? meta.valence : new Array(30).fill(0);
+            const tenSeries = (meta.tension && meta.tension.length) ? meta.tension : new Array(30).fill(0.5);
+            
+            // Generate Curve
+            const points = [];
+            let pos = new THREE.Vector3(meta.x * SCALE_FACTOR, meta.y * SCALE_FACTOR, meta.z * SCALE_FACTOR);
+            
+            // Start exactly at the node
+            points.push(pos.clone());
+
+            // Build spiral path based on data
+            for(let i=0; i<valSeries.length; i++) {
+                const valence = valSeries[i];
+                const tension = tenSeries[i];
+
+                // Grow outward
+                const step = 8.0; 
+                pos.x += step; 
+                
+                // Valence modulates height (Y)
+                pos.y += valence * 10.0;
+
+                // Tension modulates 'jitter' or Z-depth
+                pos.z += (tension - 0.5) * 20.0;
+                
+                // Spiral twist
+                const twist = new THREE.Vector3(0, 0, 0).copy(pos);
+                // Simple placeholder rotation for aesthetics if needed, 
+                // but let's keep it somewhat raw to the data for now.
+                
+                points.push(pos.clone());
+            }
+
+            const curve = new THREE.CatmullRomCurve3(points);
+            
+            // Ribbon Geometry (Tube-like but flat?)
+            // TubeGeometry is easiest for volume.
+            const tubeGeo = new THREE.TubeGeometry(curve, 64, 1.5, 8, false);
+            
+            // Colorize Vertices based on Valence
+            const count = tubeGeo.attributes.position.count;
+            const colors = new Float32Array(count * 3);
+            
+            for(let i=0; i<count; i++) {
+                // Approximate progress
+                const t = i / count; 
+                const dataIdx = Math.floor(t * (valSeries.length - 1));
+                const v = valSeries[dataIdx] || 0;
+
+                let c = new THREE.Color();
+                if(v < 0) c.setHSL(0.0, 1.0, 0.5); // Red
+                else c.setHSL(0.5, 1.0, 0.5); // Cyan
+                
+                colors[i*3] = c.r;
+                colors[i*3+1] = c.g;
+                colors[i*3+2] = c.b;
+            }
+            tubeGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+            currentRibbon = new THREE.Mesh(tubeGeo, ribbonMaterial);
+            scene.add(currentRibbon);
+            
+            // Fade In Logic is handled in animate loop via uniforms
+        }
+
+
+        // --- INTERACTION ---
+        const raycaster = new THREE.Raycaster();
+        raycaster.params.Points.threshold = 4.0;
+        const mouse = new THREE.Vector2();
+        
+        // Highlight Mesh (Cursor)
+        const highlightGeo = new THREE.RingGeometry(5, 6, 32);
+        const highlightMat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide, transparent: true, opacity: 0.5 });
+        const highlighter = new THREE.Mesh(highlightGeo, highlightMat);
+        scene.add(highlighter);
+
+        window.addEventListener('mousemove', (e) => {
+            mouse.x = (e.clientX / window.innerWidth) * 2 - 1;
+            mouse.y = -(e.clientY / window.innerHeight) * 2 + 1;
+            
+            const tooltip = document.getElementById('tooltip');
+            tooltip.style.left = (e.clientX + 20) + 'px';
+            tooltip.style.top = (e.clientY + 20) + 'px';
+        });
+
+        window.addEventListener('click', () => {
+            if(state.hoveredIndex !== null && !state.isFocused) {
+                // ENTER FOCUS
+                const idx = state.hoveredIndex;
+                const meta = metaLookup[idx];
+                
+                state.isFocused = true;
+                
+                // 1. Set Targets
+                const nodePos = new THREE.Vector3(positions[idx*3], positions[idx*3+1], positions[idx*3+2]);
+                state.targetLookAt.copy(nodePos);
+                
+                // Camera offset relative to node
+                const offset = new THREE.Vector3(40, 20, 60);
+                state.targetCameraPos.copy(nodePos).add(offset);
+                
+                // 2. Generate Visuals
+                createRibbon(meta);
+                
+                // 3. UI
+                document.getElementById('view-mode').innerHTML = `MICRO VIEW: <span style="color:white">${meta.title}</span>`;
+                galaxyMaterial.uniforms.uGlobalAlpha.value = 0.1; // Dim bg
+            }
+        });
+
+        window.addEventListener('contextmenu', (e) => {
+            e.preventDefault();
+            if(state.isFocused) {
+                // EXIT FOCUS
+                state.isFocused = false;
+                state.targetLookAt.set(0,0,0);
+                state.targetCameraPos.set(0, 200, 500);
+                galaxyMaterial.uniforms.uGlobalAlpha.value = 1.0;
+                document.getElementById('view-mode').innerHTML = `MACRO VIEW <div class="mode-dot"></div>`;
+                
+                // Fade out ribbon
+                if (currentRibbon) {
+                    // Quick crude removal, better via opacity fade in animate is cleaner but this works for reset
+                    scene.remove(currentRibbon);
+                    currentRibbon = null;
+                }
+            }
+        });
+
+        // --- POST PROCESSING ---
+        const composer = new EffectComposer(renderer);
+        composer.addPass(new RenderPass(scene, camera));
+        const bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.5, 0.4, 0.85);
+        bloomPass.threshold = CONFIG.BLOOM_THRESHOLD;
+        bloomPass.strength = CONFIG.BLOOM_STRENGTH;
+        bloomPass.radius = CONFIG.BLOOM_RADIUS;
+        composer.addPass(bloomPass);
+        composer.addPass(new OutputPass());
+
+        // --- LOOP ---
+        const clock = new THREE.Clock();
+
+        function animate() {
+            requestAnimationFrame(animate);
+            
+            const delta = clock.getDelta();
+            state.time += delta;
+
+            // Updated Uniforms
+            galaxyMaterial.uniforms.uTime.value = state.time;
+            ribbonMaterial.uniforms.uTime.value = state.time;
+
+            // Smooth Transitions (Lerp)
+            camera.position.lerp(state.targetCameraPos, CONFIG.TRANSITION_SPEED);
+            controls.target.lerp(state.targetLookAt, CONFIG.TRANSITION_SPEED);
+            controls.update();
+
+            // Ribbon Fade In
+            if (state.isFocused && currentRibbon) {
+                ribbonMaterial.uniforms.uOpacity.value = THREE.MathUtils.lerp(ribbonMaterial.uniforms.uOpacity.value, 1.0, 0.05);
+            }
+
+            // Raycasting
+            if (!state.isFocused) {
+                raycaster.setFromCamera(mouse, camera);
+                const intersects = raycaster.intersectObject(galaxyPoints);
+                
+                if (intersects.length > 0) {
+                    const idx = intersects[0].index;
+                    if (idx < filmCount && idx !== state.hoveredIndex) {
+                        state.hoveredIndex = idx;
+                        const meta = metaLookup[idx];
+                        
+                        // Highlighter
+                        highlighter.position.set(positions[idx*3], positions[idx*3+1], positions[idx*3+2]);
+                        highlighter.visible = true;
+                        highlighter.lookAt(camera.position);
+
+                        // Tooltip
+                        const t = document.getElementById('tooltip');
+                        t.style.display = 'block';
+                        // Simple Genre Color
+                        const g = (meta.genre||"").toLowerCase();
+                        const c = GENRE_COLORS[g] || GENRE_COLORS['other'];
+                        const hex = '#' + c.getHexString();
+
+                        t.innerHTML = `
+                            <div style="font-size:1.1rem; font-weight:700; color:${hex}; margin-bottom:4px;">${meta.title}</div>
+                            <div style="font-size:0.8rem; color:#aaa;">${meta.year} • ${meta.genre ? meta.genre.toUpperCase() : 'UNKNOWN'}</div>
+                            <div style="margin-top:8px; display:flex; gap:8px;">
+                                <span style="background:rgba(255,255,255,0.1); padding:2px 6px; border-radius:4px; font-size:0.7rem;">Complexity: ${Math.round(meta.complexity*100)}%</span>
+                            </div>
+                        `;
+                        document.body.style.cursor = 'pointer';
+                    }
+                } else {
+                    if (state.hoveredIndex !== null) {
+                        state.hoveredIndex = null;
+                        highlighter.visible = false;
+                        document.getElementById('tooltip').style.display = 'none';
+                        document.body.style.cursor = 'default';
+                    }
+                }
+            }
+
+            // Render
+            // renderer.render(scene, camera); // Raw
+            composer.render(); // Bloom
+        }
+
+        // --- STARTUP ---
+        setTimeout(() => {
+            document.getElementById('loading').style.opacity = 0;
+            setTimeout(() => document.getElementById('loading').style.pointerEvents = 'none', 1200);
+        }, 1500);
+
+        // Resize
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            composer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        animate();
+    </script>
+</body>
+</html>
