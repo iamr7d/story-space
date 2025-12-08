@@ -41,7 +41,7 @@ CONFIG = {
     "OUTPUT_FILE": "story_features.json",
 
     # Process at most this many films (None = all)
-    "MAX_FILMS": None,
+    "MAX_FILMS": 500,
 
     # Skip plots shorter than this (likely garbage/stub data)
     "MIN_PLOT_LENGTH": 500,
@@ -368,8 +368,11 @@ def main():
     count_since_save = 0
 
     try:
-        for film in tqdm(to_process, desc="Extracting features"):
+        pbar = tqdm(to_process, desc="Extracting features")
+        for film in pbar:
             title = film["title"]
+            pbar.set_description(f"Active: {title[:25]:<25}")
+            
             plot = film["plot"]
 
             if len(plot) < CONFIG.get("MIN_PLOT_LENGTH", 0):
